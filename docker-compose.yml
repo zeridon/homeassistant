@@ -75,26 +75,6 @@ services:
     healthcheck:
       test: 'traefik healthcheck --ping | grep OK || exit 1'
 
-  traefik-certs-dumper:
-    image: ldez/traefik-certs-dumper:v2.11.4
-    entrypoint: sh -c '
-      apk add jq
-      ; while ! [ -e /data/acme.json ]
-      || ! [ `jq ".[] | .Certificates | length" /data/acme.json` != 0 ]; do
-      sleep 1
-      ; done
-      && traefik-certs-dumper file --version v2 --watch
-      --domain-subdir=true --crt-ext=.pem --key-ext=.pem
-      --crt-name=fullchain --key-name=privkey
-      --source /data/acme.json --dest /data/certs'
-    volumes:
-      - ./traefik/acme/acme.json:/data/acme.json:ro
-      - ./certdumper:/data/certs
-    networks:
-      - nosvcs
-    depends_on:
-      - proxy
-
   homeassistant:
     restart: always
     image: homeassistant/home-assistant:2026.10.2
