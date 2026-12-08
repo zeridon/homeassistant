@@ -1,5 +1,5 @@
 (function() {
-    const env = {"DEBUG":true,"BUILD_TIME":"2026-09-20T21:21:02-02:30"};
+    const env = {"DEBUG":true,"BUILD_TIME":"2026-11-21T09:17:22-03:30"};
     try {
         if (process) {
             process.env = Object.assign({}, process.env);
@@ -11,7 +11,7 @@
 })();
 
 var name = "simple-thermostat";
-var version = "4.5.0";
+var version = "4.6.0";
 
 function __decorate(decorators, target, key, desc) {
     var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
@@ -243,6 +243,24 @@ ha-card.loading {
 
   45% {
     transform: scale(1.045);
+  }
+
+  100% {
+    transform: scale(1);
+    text-shadow: none;
+  }
+}
+
+@supports (color: color-mix(in lch, red, blue)) {
+
+@keyframes st-value-pulse {
+  0% {
+    transform: scale(1);
+    text-shadow: none;
+  }
+
+  45% {
+    transform: scale(1.045);
     text-shadow: 0 0 8px
       color-mix(
         in srgb,
@@ -255,6 +273,7 @@ ha-card.loading {
     transform: scale(1);
     text-shadow: none;
   }
+}
 }
 
 .body {
@@ -900,6 +919,7 @@ ha-card.cooling .header__icon-wrap::before {
   -webkit-appearance: none;
      -moz-appearance: none;
           appearance: none;
+  touch-action: manipulation;
   position: relative;
   display: inline-grid;
   align-items: center;
@@ -2402,8 +2422,9 @@ const ACTION_OPTIONS = [
     { value: 'none', label: 'None' },
 ];
 const STEP_LAYOUT_OPTIONS = [
-    { value: 'row', label: 'Row' },
-    { value: 'column', label: 'Column' },
+    { value: 'auto', label: 'Automatic' },
+    { value: 'row', label: 'Horizontal (+/-)' },
+    { value: 'column', label: 'Vertical (up/down)' },
 ];
 const STEP_SIZE_OPTIONS = [
     { value: 'auto', label: 'Auto (from entity)' },
@@ -2475,19 +2496,15 @@ const valueChanged = (before, after) => before !== after;
 function getChangedFormPaths(current, updated) {
     return new Set(Object.keys(updated).filter((path) => valueChanged(current[path], updated[path])));
 }
-function ignoreImplicitDefaultChanges(changedPaths, config) {
-    if (!changedPaths.has('enhanced_visuals'))
-        return;
-    if (!config.layout?.step) {
-        changedPaths.delete('layout.step');
-    }
-}
 function setNested(obj, path, value) {
     const parts = path.split('.');
     let target = obj;
     while (parts.length > 1) {
         const part = parts.shift();
-        if (!Object.prototype.hasOwnProperty.call(target, part))
+        const nested = Object.prototype.hasOwnProperty.call(target, part)
+            ? target[part]
+            : undefined;
+        if (!nested || typeof nested !== 'object' || Array.isArray(nested))
             target[part] = {};
         target = target[part];
     }
@@ -2974,9 +2991,7 @@ class SimpleThermostatEditor extends i$1 {
             'layout.mode.headings': this.config.layout?.mode?.headings === true,
             decimals: this.config.decimals ?? '',
             unit: typeof this.config.unit === 'string' ? this.config.unit : '',
-            'layout.step': this.config.enhanced_visuals === false
-                ? (this.config.layout?.step ?? 'column')
-                : (this.config.layout?.step ?? 'row'),
+            'layout.step': this.config.layout?.step ?? 'auto',
             step_size: this.config.step_size != null ? String(this.config.step_size) : 'auto',
             fallback: this.config.fallback ?? '',
             setpoint_debounce_ms: this.config.setpoint_debounce_ms ?? '',
@@ -2989,7 +3004,7 @@ class SimpleThermostatEditor extends i$1 {
             hide_setpoint: this.config.hide_setpoint === true,
             disable_setpoint_change: this.config.disable_setpoint_change === true,
             disable_setpoint_change_when_off: this.config.disable_setpoint_change_when_off === true,
-            'hide.setpoint_label': this.config.hide?.setpoint_label === true,
+            'hide.setpoint_label': this.config.hide?.setpoint_label !== false,
             hide_setpoint_when_off: this.config.hide_setpoint_when_off === true ||
                 this.config.hide?.setpoint_when_off === true,
             'label.temperature': this.config.label?.temperature ?? '',
@@ -3015,7 +3030,6 @@ class SimpleThermostatEditor extends i$1 {
     _applyFormChange(updated) {
         const currentFormData = this._buildFormData();
         const changedPaths = getChangedFormPaths(currentFormData, updated);
-        ignoreImplicitDefaultChanges(changedPaths, this.config);
         const formData = { ...currentFormData, ...updated };
         const copy = cloneDeep(this.config);
         this._applyDirectFormPaths(copy, formData, changedPaths);
@@ -4053,6 +4067,37 @@ function isEntityAvailable(entity) {
         ['button', 'input_button', 'scene'].includes(entity.entity_id?.split('.')[0] ?? ''));
 }
 
+const TOGGLE_DOMAINS = [
+    'automation',
+    'fan',
+    'humidifier',
+    'input_boolean',
+    'light',
+    'switch',
+];
+const BUTTON_DOMAINS = ['button', 'input_button', 'script', 'scene'];
+function callEntityAction(hass, entityId, checked) {
+    const state = hass.states?.[entityId];
+    if (!isEntityAvailable(state))
+        return;
+    const [domain] = entityId.split('.');
+    const isToggle = TOGGLE_DOMAINS.includes(domain);
+    const service = isToggle
+        ? `turn_${checked ?? (state.state !== 'on') ? 'on' : 'off'}`
+        : domain === 'button' || domain === 'input_button'
+            ? 'press'
+            : 'turn_on';
+    const actionDomain = isToggle ? 'homeassistant' : domain;
+    if (typeof hass.performAction === 'function') {
+        hass.performAction({
+            action: `${actionDomain}.${service}`,
+            data: { entity_id: entityId },
+        });
+    }
+    else {
+        hass.callService?.(actionDomain, service, { entity_id: entityId });
+    }
+}
 function getEntityActionAttribute(entity) {
     if (typeof entity.entity_id !== 'string')
         return undefined;
@@ -5123,6 +5168,7 @@ class SimpleThermostatGroup extends i$1 {
         this.persistedActivityApplied = false;
     }
     updated() {
+        this.reconcileAvailableSelection();
         this.syncAutoSelectRecentActivity();
         this.syncEmbeddedCard();
         this.syncOutsideClickListener();
@@ -5134,13 +5180,15 @@ class SimpleThermostatGroup extends i$1 {
         this.resumeAutoSelectAfterReconnect();
     }
     getCardSize() {
-        if (!this.config || !this.targets.length)
+        if (!this.config || !this.getAvailableTargets().length)
             return 1;
         const embeddedSize = this.embeddedCard?.getCardSize?.();
         if (typeof embeddedSize === 'number' && Number.isFinite(embeddedSize)) {
             return Math.max(1, embeddedSize);
         }
         const target = this.getSelectedTarget();
+        if (!target)
+            return 1;
         const cardConfig = this.getTargetCardConfig(target);
         const entityCount = Array.isArray(cardConfig.entities)
             ? cardConfig.entities.length
@@ -5300,12 +5348,31 @@ class SimpleThermostatGroup extends i$1 {
         this.scheduleAutoSelectResume(this.getAutoSelectManualPauseMs() - elapsed);
     }
     getSelectedTarget() {
-        return (this.targets.find((target) => target.entity === this.selectedEntity) ??
-            this.targets[0]);
+        const targets = this.getAvailableTargets();
+        return (targets.find((target) => target.entity === this.selectedEntity) ??
+            targets[0]);
+    }
+    getAvailableTargets() {
+        if (!this.hass)
+            return this.targets;
+        return this.targets.filter((target) => isEntityAvailable(this.hass.states?.[target.entity]));
+    }
+    reconcileAvailableSelection() {
+        const targets = this.getAvailableTargets();
+        if (!targets.length) {
+            this.menuOpen = false;
+            return;
+        }
+        if (!targets.some((target) => target.entity === this.selectedEntity)) {
+            this.menuOpen = false;
+            this.cardFading = false;
+            this.fadeInAfterSync = false;
+            this.selectedEntity = targets[0].entity;
+        }
     }
     getSelectedState() {
         const target = this.getSelectedTarget();
-        return this.hass?.states?.[target.entity];
+        return target ? this.hass?.states?.[target.entity] : undefined;
     }
     openSelectedPopover() {
         const target = this.getSelectedTarget();
@@ -5359,7 +5426,7 @@ class SimpleThermostatGroup extends i$1 {
         return getCardStyle$1(getDomain(state.entity_id), state.attributes);
     }
     getSelectedIndex() {
-        const index = this.targets.findIndex((target) => target.entity === this.selectedEntity);
+        const index = this.getAvailableTargets().findIndex((target) => target.entity === this.selectedEntity);
         return index === -1 ? 0 : index;
     }
     isRecentActivityAutoSelectEnabled() {
@@ -5447,7 +5514,7 @@ class SimpleThermostatGroup extends i$1 {
         return candidate.timestamp >= selected.timestamp;
     }
     getMostRecentStateActivityCandidate() {
-        return this.targets
+        return this.getAvailableTargets()
             .map((target) => this.getActivityCandidate(target))
             .filter((candidate) => candidate.timestamp > 0)
             .reduce((selected, candidate) => {
@@ -5517,7 +5584,7 @@ class SimpleThermostatGroup extends i$1 {
     }
     getActivityActiveRank(target) {
         const state = this.hass?.states?.[target.entity];
-        if (!state)
+        if (!isEntityAvailable(state))
             return 0;
         const domain = getDomain(target.entity);
         const action = getEntityAction(state) ?? state.attributes?.action;
@@ -5599,7 +5666,10 @@ class SimpleThermostatGroup extends i$1 {
                 this.getAutoSelectManualPauseMs()) {
             return;
         }
-        const latest = changedTargets.reduce((selected, candidate) => this.isBetterActivityCandidate(candidate, selected) ? candidate : selected);
+        const selectableChanges = changedTargets.filter((candidate) => this.getAvailableTargets().some((target) => target.entity === candidate.target.entity));
+        if (!selectableChanges.length)
+            return;
+        const latest = selectableChanges.reduce((selected, candidate) => this.isBetterActivityCandidate(candidate, selected) ? candidate : selected);
         this.selectEntity(latest.target.entity, false);
     }
     getTargetLabel(target) {
@@ -5664,6 +5734,8 @@ class SimpleThermostatGroup extends i$1 {
     }
     getEmbeddedConfig() {
         const target = this.getSelectedTarget();
+        if (!target)
+            return undefined;
         return this.getTargetCardConfig(target);
     }
     getEmbeddedConfigSignature(config) {
@@ -5697,7 +5769,10 @@ class SimpleThermostatGroup extends i$1 {
         if (!this.cardHelpersPromise) {
             this.cardHelpersPromise =
                 typeof window.loadCardHelpers === 'function'
-                    ? window.loadCardHelpers()
+                    ? Promise.resolve().then(() => window.loadCardHelpers()).catch((error) => {
+                        this.cardHelpersPromise = undefined;
+                        throw error;
+                    })
                     : Promise.reject(new Error('Home Assistant card helpers unavailable'));
         }
         return this.cardHelpersPromise;
@@ -5717,8 +5792,9 @@ class SimpleThermostatGroup extends i$1 {
             this.embeddedCardPendingSignature = '';
             return;
         }
-        if (this.getEmbeddedConfigSignature(this.getEmbeddedConfig()) !==
-            configSignature) {
+        const currentConfig = this.getEmbeddedConfig();
+        if (!currentConfig ||
+            this.getEmbeddedConfigSignature(currentConfig) !== configSignature) {
             return;
         }
         this.embeddedCard = embedded;
@@ -5736,9 +5812,14 @@ class SimpleThermostatGroup extends i$1 {
         if (!this.config || !this.hass)
             return;
         const host = this.renderRoot.querySelector('.embedded-card-host');
-        if (!host)
-            return;
         const embeddedConfig = this.getEmbeddedConfig();
+        if (!host || !embeddedConfig) {
+            this.embeddedCard = undefined;
+            this.embeddedCardEntity = '';
+            this.embeddedCardConfigSignature = '';
+            this.embeddedCardPendingSignature = '';
+            return;
+        }
         const configSignature = this.getEmbeddedConfigSignature(embeddedConfig);
         if (!this.embeddedCard ||
             this.embeddedCardEntity !== embeddedConfig.entity ||
@@ -5860,11 +5941,11 @@ class SimpleThermostatGroup extends i$1 {
             this.writeStoredSelection(entity);
     }
     selectOffset(offset) {
-        if (this.targets.length < 2)
+        const targets = this.getAvailableTargets();
+        if (targets.length < 2)
             return;
-        const next = (this.getSelectedIndex() + offset + this.targets.length) %
-            this.targets.length;
-        this.selectEntity(this.targets[next].entity);
+        const next = (this.getSelectedIndex() + offset + targets.length) % targets.length;
+        this.selectEntity(targets[next].entity);
     }
     toggleHeaderEntity(ev, entityId) {
         ev.stopPropagation();
@@ -5916,7 +5997,7 @@ class SimpleThermostatGroup extends i$1 {
     `;
     }
     toggleMenu() {
-        if (this.targets.length < 2)
+        if (this.getAvailableTargets().length < 2)
             return;
         this.menuOpen = !this.menuOpen;
     }
@@ -5965,9 +6046,10 @@ class SimpleThermostatGroup extends i$1 {
     renderPicker() {
         if (!this.menuOpen)
             return A;
+        const targets = this.getAvailableTargets();
         return b `
       <div class="group-picker" role="menu">
-        ${this.targets.map((target) => {
+        ${targets.map((target) => {
             const label = this.getTargetLabel(target);
             const icon = this.getTargetIcon(target);
             const selected = target.entity === this.selectedEntity;
@@ -6024,10 +6106,11 @@ class SimpleThermostatGroup extends i$1 {
     }
     renderTabSelector() {
         const selector = this.config?.selector ?? DEFAULT_SELECTOR;
+        const targets = this.getAvailableTargets();
         return b `
       <div class="group-selector tabs">
         <div class="group-tabs" role="tablist">
-          ${this.targets.map((target) => {
+          ${targets.map((target) => {
             const label = this.getTargetLabel(target);
             const icon = this.getTargetIcon(target);
             const selected = target.entity === this.selectedEntity;
@@ -6074,6 +6157,9 @@ class SimpleThermostatGroup extends i$1 {
             return this.renderTabSelector();
         }
         const target = this.getSelectedTarget();
+        if (!target)
+            return A;
+        const targetCount = this.getAvailableTargets().length;
         const label = this.getTargetLabel(target);
         const previousLabel = this.localizeNavigationLabel('ui.common.previous', 'Previous device');
         const nextLabel = this.localizeNavigationLabel('ui.common.next', 'Next device');
@@ -6098,7 +6184,7 @@ class SimpleThermostatGroup extends i$1 {
             class="group-nav previous"
             type="button"
             aria-label=${previousLabel}
-            ?disabled=${this.targets.length < 2}
+            ?disabled=${targetCount < 2}
             @click=${() => this.selectOffset(-1)}
           >
             <ha-icon icon="mdi:chevron-left"></ha-icon>
@@ -6107,7 +6193,7 @@ class SimpleThermostatGroup extends i$1 {
             class="group-nav next"
             type="button"
             aria-label=${nextLabel}
-            ?disabled=${this.targets.length < 2}
+            ?disabled=${targetCount < 2}
             @click=${() => this.selectOffset(1)}
           >
             <ha-icon icon="mdi:chevron-right"></ha-icon>
@@ -6118,7 +6204,7 @@ class SimpleThermostatGroup extends i$1 {
             aria-label=${menuLabel}
             aria-haspopup="menu"
             aria-expanded=${this.menuOpen ? 'true' : 'false'}
-            ?disabled=${this.targets.length < 2}
+            ?disabled=${targetCount < 2}
             @click=${() => this.toggleMenu()}
           >
             <ha-icon icon="mdi:dots-vertical"></ha-icon>
@@ -6137,6 +6223,8 @@ class SimpleThermostatGroup extends i$1 {
     render() {
         if (!this.config)
             return b `<ha-card></ha-card>`;
+        if (!this.getAvailableTargets().length)
+            return A;
         return b `
       <div
         class=${this.getGroupCardClasses()}
@@ -6708,12 +6796,12 @@ function renderTemplate({ template, stateObj, attribute, hass, config = {}, vari
             typeof hass.formatEntityAttributeValue === 'function' &&
             typeof str === 'string' &&
             str in attributes) {
-            return hass.formatEntityAttributeValue(stateObj, str);
+            return escapeHtml(hass.formatEntityAttributeValue(stateObj, str));
         }
         if (!prefix && (domain === 'climate' || domain === 'humidifier')) {
-            return localize(str, `state_attributes.${domain}.${str}`);
+            return escapeHtml(localize(str, `state_attributes.${domain}.${str}`));
         }
-        return localize(str, prefix);
+        return escapeHtml(localize(str, prefix));
     });
     try {
         return squirrelly_minExports.render(template, {
@@ -6863,51 +6951,9 @@ function renderTemplateContent(markup, hass) {
         : o(markup);
 }
 
-const TOGGLE_DOMAINS = [
-    'automation',
-    'fan',
-    'humidifier',
-    'input_boolean',
-    'light',
-    'switch',
-];
-const BUTTON_DOMAINS = ['button', 'input_button', 'script', 'scene'];
 const DISPLAY_VALUES = ['row', 'auto', 'button', 'toggle', 'chip'];
-function toggleEntity(hass, entityId, checked) {
-    if (!isEntityAvailable(hass.states?.[entityId]))
-        return;
-    const service = `turn_${checked ? 'on' : 'off'}`;
-    if (typeof hass.performAction === 'function') {
-        hass.performAction({
-            action: `homeassistant.${service}`,
-            data: { entity_id: entityId },
-        });
-    }
-    else {
-        hass.callService('homeassistant', service, { entity_id: entityId });
-    }
-}
 function safeClass$1(value) {
     return String(value ?? '').replace(/[^a-z0-9_-]/gi, '');
-}
-function callEntityAction(hass, entityId, domain) {
-    if (!isEntityAvailable(hass.states?.[entityId]))
-        return;
-    if (TOGGLE_DOMAINS.includes(domain)) {
-        const checked = hass.states?.[entityId]?.state !== 'on';
-        toggleEntity(hass, entityId, checked);
-        return;
-    }
-    const service = domain === 'button' || domain === 'input_button' ? 'press' : 'turn_on';
-    if (typeof hass.performAction === 'function') {
-        hass.performAction({
-            action: `${domain}.${service}`,
-            data: { entity_id: entityId },
-        });
-    }
-    else {
-        hass.callService(domain, service, { entity_id: entityId });
-    }
 }
 function renderIconTemplate({ icon, state, attribute, hass, config, variables, localize, }) {
     if (typeof icon !== 'string' ||
@@ -6977,7 +7023,7 @@ function renderInfoValue(state, details, hass, localize) {
             config,
             variables,
             localize,
-        }), unit || false), hass);
+        }), unit ? escapeHtml(unit) : false), hass);
     }
     const raw = entityState
         ? attribute
@@ -7121,7 +7167,7 @@ function renderInfoItem({ hide = false, hass, state, details, localize, openEnti
           title=${entityTooltip}
           aria-pressed=${isToggleEntity ? String(active) : A}
           @click=${() => supportsAction
-                ? callEntityAction(hass, state.entity_id, domain)
+                ? callEntityAction(hass, state.entity_id)
                 : canOpenEntity
                     ? openEntityPopover(state.entity_id)
                     : undefined}
@@ -7155,7 +7201,7 @@ function renderInfoItem({ hide = false, hass, state, details, localize, openEnti
           <ha-switch
             .checked=${state.state === 'on'}
             .disabled=${!isEntityAvailable(state)}
-            @change=${(ev) => toggleEntity(hass, state.entity_id, ev.target.checked)}
+            @change=${(ev) => callEntityAction(hass, state.entity_id, ev.target.checked)}
           ></ha-switch>
         </div>
       `;
@@ -8054,11 +8100,9 @@ class SimpleThermostat extends i$1 {
             });
         };
         this.toggleFooterEntity = (entityId, checked) => {
-            if (!isEntityAvailable(this._hass?.states?.[entityId]))
+            if (!this._hass)
                 return;
-            this._callAction(`homeassistant.turn_${checked ? 'on' : 'off'}`, {
-                entity_id: entityId,
-            });
+            callEntityAction(this._hass, entityId, checked);
             fireEvent(this, 'haptic', 'light');
         };
         this._stopSetpointRepeat = () => {
@@ -8313,7 +8357,54 @@ class SimpleThermostat extends i$1 {
         this._clearMissingEntityTimer();
         this.updateFromHass(hass);
     }
+    updated() {
+        this._measureAutomaticStepLayout();
+    }
+    _measureAutomaticStepLayout() {
+        const step = this.config?.layout?.step;
+        if ((step && step !== 'auto') || this.config?.enhanced_visuals === false)
+            return;
+        const body = this.renderRoot.querySelector('.body');
+        const targets = body?.querySelector('.setpoints');
+        if (!body?.clientWidth || !targets)
+            return;
+        const readings = body.querySelector('.entities');
+        const wrappers = Array.from(targets.querySelectorAll('.current-wrapper'));
+        const wasColumn = body.classList.contains('step-column');
+        // Measure the horizontal layout synchronously and restore it before paint.
+        if (wasColumn) {
+            body.classList.replace('step-column', 'step-row');
+            wrappers.forEach((wrapper) => wrapper.classList.replace('column', 'row'));
+        }
+        try {
+            const targetBox = targets.getBoundingClientRect();
+            const readingBox = readings?.getBoundingClientRect();
+            const rtl = getComputedStyle(body).direction === 'rtl';
+            const firstTop = wrappers[0]?.getBoundingClientRect().top;
+            const column = (!!readingBox?.width &&
+                (rtl ? targetBox.right > readingBox.left + 1 : targetBox.left < readingBox.right - 1)) ||
+                wrappers.some((wrapper) => {
+                    const box = wrapper.getBoundingClientRect();
+                    const value = wrapper.querySelector('.current--value');
+                    return box.top > firstTop + 1 || box.right > targetBox.right + 1 ||
+                        box.left < targetBox.left - 1 ||
+                        (!!value && value.scrollWidth > value.clientWidth + 1);
+                });
+            if (this._automaticColumn !== column) {
+                this._automaticColumn = column;
+                this.requestUpdate();
+            }
+        }
+        finally {
+            if (wasColumn) {
+                body.classList.replace('step-row', 'step-column');
+                wrappers.forEach((wrapper) => wrapper.classList.replace('row', 'column'));
+            }
+        }
+    }
     disconnectedCallback() {
+        this._layoutObserver?.disconnect();
+        this._layoutObserver = undefined;
         this._clearOptimisticSetpointState();
         if (this._holdTimer) {
             clearTimeout(this._holdTimer);
@@ -8330,6 +8421,10 @@ class SimpleThermostat extends i$1 {
     }
     connectedCallback() {
         super.connectedCallback();
+        if (typeof ResizeObserver !== 'undefined' && !this._layoutObserver) {
+            this._layoutObserver = new ResizeObserver(() => this._measureAutomaticStepLayout());
+            this._layoutObserver.observe(this);
+        }
         if (this.config?.entity && this._hass?.states?.[this.config.entity]) {
             this.updateFromHass(this._hass);
         }
@@ -8496,10 +8591,12 @@ class SimpleThermostat extends i$1 {
         const setpointCount = this.areSetpointsHidden()
             ? 0
             : Object.keys(_values).length;
-        const configuredStepLayout = this.config?.layout?.step;
-        const compactDualEntitySetpoints = !configuredStepLayout && this.showEntities && setpointCount > 1;
+        const requestedStepLayout = this.config?.layout?.step;
+        const configuredStepLayout = requestedStepLayout === 'auto' ? undefined : requestedStepLayout;
+        const dualWithReadings = this.showEntities && setpointCount > 1;
+        const narrowSetpoints = this._automaticColumn ?? dualWithReadings;
         const stepLayout = configuredStepLayout ??
-            (this.config.enhanced_visuals === false || compactDualEntitySetpoints
+            (this.config.enhanced_visuals === false || narrowSetpoints
                 ? 'column'
                 : 'row');
         const row = stepLayout === 'row';
@@ -8647,7 +8744,7 @@ class SimpleThermostat extends i$1 {
     `;
     }
     renderSetpointLabel({ field }) {
-        if (this.config.hide?.setpoint_label === true)
+        if (this.config.hide?.setpoint_label !== false)
             return A;
         const label = this._getSetpointLabel(field);
         return b `<div class="current--label">${label}</div>`;
@@ -8974,6 +9071,16 @@ if (!w.customCards.find((c) => c.type === name)) {
         preview: true,
         description: 'A different take on the thermostat card',
         documentationURL: 'https://github.com/Wheemer/simple-thermostat',
+        getEntitySuggestion: (_hass, entityId) => {
+            if (entityId.split('.')[0] !== 'climate')
+                return null;
+            return {
+                config: {
+                    type: `custom:${name}`,
+                    entity: entityId,
+                },
+            };
+        },
     });
 }
 if (!w.customCards.find((c) => c.type === `${name}-group`)) {
