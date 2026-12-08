@@ -11,7 +11,13 @@ from homeassistant.components.climate import PLATFORM_SCHEMA, ClimateEntity, Cli
 
 # Unused until HA 2023.4
 # from homeassistant.util.unit_conversion import TemperatureConverter
-from homeassistant.components.climate.const import DEFAULT_MAX_TEMP, DEFAULT_MIN_TEMP, PRESET_AWAY, PRESET_NONE
+from homeassistant.components.climate.const import (
+    ATTR_HVAC_MODE,
+    DEFAULT_MAX_TEMP,
+    DEFAULT_MIN_TEMP,
+    PRESET_AWAY,
+    PRESET_NONE,
+)
 from homeassistant.const import (
     ATTR_TEMPERATURE,
     CONF_NAME,
@@ -25,7 +31,6 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from custom_components.floureon import (
     BROADLINK_ACTIVE,
     BROADLINK_IDLE,
-    BROADLINK_MODE_AUTO,
     BROADLINK_MODE_MANUAL,
     BROADLINK_POWER_OFF,
     BROADLINK_POWER_ON,
@@ -263,8 +268,13 @@ class FloureonClimate(ClimateEntity, RestoreEntity):
         """Sync thermostat clock with Home Assistant time."""
         await self._thermostat.set_time()
 
-    async def async_set_temperature(self, **kwargs: float) -> None:
+    async def async_set_temperature(self, **kwargs: float | HVACMode) -> None:
         """Set new target temperature."""
+        # climate.set_temperature may carry an hvac_mode, e.g. `heat` to leave the week program for good
+        hvac_mode = kwargs.get(ATTR_HVAC_MODE)
+        if hvac_mode is not None:
+            await self.async_set_hvac_mode(hvac_mode)
+
         temperature = kwargs.get(ATTR_TEMPERATURE)
         if temperature is not None:
             target_temp = float(temperature)
@@ -272,9 +282,9 @@ class FloureonClimate(ClimateEntity, RestoreEntity):
             async with await self._thermostat.device() as device:
                 device = cast(hysen, device)
                 if await device.auth():
-                    await device.set_mode(
-                        BROADLINK_MODE_MANUAL, self._thermostat_loop_mode, self.thermostat_get_sensor()
-                    )
+                    # Only send the temperature: in auto mode the thermostat then keeps its week program and
+                    # treats the new target as a temporary override until the next period, like the Beok app does.
+                    # In manual mode it simply becomes the new manual target.
                     await device.set_temp(target_temp)
 
                     # Save temperatures for future use
@@ -295,8 +305,11 @@ class FloureonClimate(ClimateEntity, RestoreEntity):
                 else:
                     await device.set_power(BROADLINK_POWER_ON)
                     if hvac_mode == HVACMode.AUTO:
+                        # The low nibble of the mode byte is 0 for manual, otherwise it repeats the loop mode
+                        # (1 = 12345,67, 2 = 123456,7, 3 = 1234567), as the Beok app writes it. With a fixed 1 and
+                        # loop 1234567 (0x31) a Beok still runs the weekend periods on Saturday and Sunday.
                         await device.set_mode(
-                            BROADLINK_MODE_AUTO, self._thermostat_loop_mode, self.thermostat_get_sensor()
+                            self._thermostat_loop_mode + 1, self._thermostat_loop_mode, self.thermostat_get_sensor()
                         )
                     elif hvac_mode == HVACMode.HEAT or hvac_mode == HVACMode.HEAT_COOL:
                         await device.set_mode(
