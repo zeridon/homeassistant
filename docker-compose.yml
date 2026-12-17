@@ -236,7 +236,7 @@ services:
 ####      - "traefik.http.routers.tasmopiler-rtr.middlewares=internal-ips"
 
   esphome:
-    image: esphome/esphome:2026.11.2
+    image: esphome/esphome:2026.12.1
     restart: unless-stopped
     networks:
       - svcs
